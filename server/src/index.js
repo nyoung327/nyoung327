@@ -52,14 +52,21 @@ async function maintNow(env) { // cached for 15 s so busy lobbies don't hammer t
 const OWNER_ONLY = new Set(['player-remove', 'maint', 'backup', 'restore', 'points', 'point', 'rewind', 'undo-rewind', 'passcode', 'mods', 'mod-add', 'mod-del', 'flags-set', 'recompute', 'unpatch', 'player-restore']);
 const MOD_UP = new Set(['player-code', 'player-rename', 'gift', 'ban', 'name-action', 'motd', 'code', 'code-off', 'player-edit', 'review-act']);
 const LEAGUE_ROUTES = /^\/api\/(save(\/get)?|config|promo|feedback|ev|leaderboard|me|report|report-name|live|tally|gifts|motd|status|account(\/.*)?|daily\/.*|fl\/.*|admin\/.*)$/;
+// Player labels. 'new' = first seen in the last 2 days; 'regular' = played 3+ of the last 7 days;
+// 'gone' = only ever played one day, and that was 2+ days ago; 'slipping' = played more than one day but not in the last 3; else 'casual'.
+const LABEL_SQL = now => `CASE WHEN COALESCE(first, created) > ${now - 2 * 864e5} THEN 'new' WHEN wk >= 3 THEN 'regular'
+  WHEN COALESCE(days,0) <= 1 AND COALESCE(last, created) < ${now - 2 * 864e5} THEN 'gone' WHEN COALESCE(last, created) < ${now - 3 * 864e5} THEN 'slipping' ELSE 'casual' END`;
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), p = url.pathname;
-    if (p === '/api/ping') return json({ pokrillion: true, v: 3, build: 34 });
+    if (p === '/api/ping') return json({ pokrillion: true, v: 3, build: 35 });
     if (p === '/api/create' || p === '/api/quick' || p.startsWith('/api/room/') || p.startsWith('/ws/')) {
       const m = await maintNow(env); if (m && m.state === 'on') return json({ error: 'Pokrillion is updating right now. Online play is paused for a few minutes. Solo dives still work!', maint: true }, 503);
     }
     if (p === '/api/create' || p === '/api/quick' || p.startsWith('/api/room/')) return stub(env.LOBBY, 'lobby').fetch(req);
+    if (p === '/api/ev') { const h = new Headers(req.headers); h.set('x-pk-cc', String((req.cf && req.cf.country) || '').slice(0, 2)); req = new Request(req, { headers: h }); }
+    else if (req.headers.has('x-pk-cc')) { const h = new Headers(req.headers); h.delete('x-pk-cc'); req = new Request(req, { headers: h }); }
     if (LEAGUE_ROUTES.test(p)) return stub(env.LEAGUE, 'league').fetch(req);
     if (p.startsWith('/api/')) return json({ error: 'not found' }, 404);
     if (p === '/admin' || p === '/admin/') return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html;charset=utf-8', 'x-robots-tag': 'noindex', 'cache-control': 'no-store' } });
@@ -176,6 +183,7 @@ export class League {
     X('CREATE INDEX IF NOT EXISTS ev_day ON ev(day, k)'); X('CREATE INDEX IF NOT EXISTS ev_id ON ev(id, t)');
     X('CREATE TABLE IF NOT EXISTS visitors(id TEXT PRIMARY KEY, first INTEGER, last INTEGER, visits INTEGER, secs INTEGER, ref TEXT, dev TEXT)');
     try { X('ALTER TABLE visitors ADD COLUMN gone INTEGER'); } catch (e) {}
+    try { X('ALTER TABLE visitors ADD COLUMN cc TEXT'); } catch (e) {} // country (2 letters, from Cloudflare) — no IPs or cities stored
     X('CREATE TABLE IF NOT EXISTS review(rid INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, id TEXT, kind TEXT, detail TEXT, status TEXT)');
     // one-time move of pre-season ratings into the current season
     if (!this.sql.exec('SELECT 1 FROM rs LIMIT 1').toArray().length) for (const p of this.sql.exec('SELECT * FROM players').toArray()) this.sql.exec('INSERT OR IGNORE INTO rs VALUES(?,?,?,?,?,?,?)', seasonOf(), p.id, p.name, p.rating, p.games, p.wins, p.updated);
@@ -431,6 +439,7 @@ export class League {
         if (e.k === 'visit') { const [ref, dev] = a.split('|'); this.sql.exec('UPDATE visitors SET visits = visits + 1, ref = COALESCE(ref, ?), dev = ? WHERE id=?', (ref || 'direct').slice(0, 40), (dev || '').slice(0, 20), id); }
         this.sql.exec('INSERT INTO ev VALUES(?,?,?,?,?,?)', now, day, id, e.k, a, n);
       }
+      const cc = (req.headers.get('x-pk-cc') || '').toUpperCase(); if (/^[A-Z]{2}$/.test(cc) && cc !== 'XX' && cc !== 'T1') this.sql.exec('UPDATE visitors SET cc=? WHERE id=?', cc, id);
       this.sql.exec('UPDATE visitors SET last=?, gone=? WHERE id=?', now, left ? 1 : 0, id); this.seen(id);
       if (this.kv('evPrune') !== day) { this.kv('evPrune', day); this.sql.exec('DELETE FROM ev WHERE t < ?', now - 120 * 864e5); }
       return json({ ok: true });
@@ -664,22 +673,23 @@ export class League {
       }
       // ----- People: every device (guest or named) in one list, with who's online and what they're doing -----
       if (A === 'people') {
-        const now = Date.now(), dayStart = new Date(new Date().toISOString().slice(0, 10)).getTime(), ON = now - 100e3, WK = now - 7 * 864e5;
-        const base = `SELECT u.id, v.first, v.last, v.gone, v.visits, v.secs, v.ref, v.dev, a.name, a.created,
+        const now = Date.now(), dayStart = new Date(new Date().toISOString().slice(0, 10)).getTime(), ON = now - 100e3, WK = now - 7 * 864e5, wk0 = new Date(now - 6 * 864e5).toISOString().slice(0, 10);
+        const T = `(SELECT *, ${LABEL_SQL(now)} AS lab FROM (SELECT u.id, v.first, v.last, v.gone, v.visits, v.secs, v.ref, v.dev, v.cc, a.name, a.lname, a.created,
             (SELECT k || '|' || COALESCE(a,'') FROM ev WHERE ev.id=u.id ORDER BY t DESC LIMIT 1) AS doing,
             (SELECT COUNT(DISTINCT day) FROM act WHERE act.id=u.id) AS days,
+            (SELECT COUNT(*) FROM act WHERE act.id=u.id AND act.day >= '${wk0}') AS wk,
             (SELECT COUNT(*) FROM ev WHERE ev.id=u.id AND k='done') AS dives,
             (SELECT COUNT(*) FROM scores WHERE scores.id=u.id) AS dailies,
             (SELECT COUNT(*) FROM banned WHERE banned.id=u.id AND (until IS NULL OR until > ${now})) AS banned,
             (SELECT json_extract(data,'$.pearls') FROM saves WHERE saves.id=u.id) AS pearls
-          FROM (SELECT id FROM visitors UNION SELECT id FROM accounts) u LEFT JOIN visitors v ON v.id=u.id LEFT JOIN accounts a ON a.id=u.id`;
-        const F = { online: `v.last > ${ON} AND COALESCE(v.gone,0)=0`, today: `v.last > ${dayStart}`, week: `COALESCE(v.last, a.created) > ${WK}`, all: '1', named: 'a.name IS NOT NULL', guests: 'a.name IS NULL', banned: `u.id IN (SELECT id FROM banned WHERE until IS NULL OR until > ${now})` };
+          FROM (SELECT id FROM visitors UNION SELECT id FROM accounts) u LEFT JOIN visitors v ON v.id=u.id LEFT JOIN accounts a ON a.id=u.id) x) y`;
+        const F = { online: `last > ${ON} AND COALESCE(gone,0)=0`, today: `last > ${dayStart}`, week: `COALESCE(last, created) > ${WK}`, all: '1', named: 'name IS NOT NULL', guests: 'name IS NULL', banned: 'banned > 0',
+          new: "lab='new'", regular: "lab='regular'", slipping: "lab='slipping'", gone: "lab='gone'" };
         const f = F[Q('f')] ? Q('f') : 'today', q = String(Q('q') || '').toLowerCase().trim();
-        const sort = { last: 'COALESCE(v.last, a.created)', time: 'COALESCE(v.secs,0)', days: 'days', dives: 'dives', first: 'COALESCE(v.first, a.created)', pearls: 'COALESCE(pearls,0)' }[Q('sort')] || 'COALESCE(v.last, a.created)';
-        const where = `WHERE ${F[f]}${q ? ` AND (a.lname LIKE ? OR u.id LIKE ?)` : ''}`;
-        const rows = this.sql.exec(`${base} ${where} ORDER BY ${sort} DESC LIMIT 200`, ...(q ? ['%' + q + '%', q + '%'] : [])).toArray();
-        const counts = {}; for (const k in F) counts[k] = this.sql.exec(`SELECT COUNT(*) AS n FROM (SELECT id FROM visitors UNION SELECT id FROM accounts) u LEFT JOIN visitors v ON v.id=u.id LEFT JOIN accounts a ON a.id=u.id WHERE ${F[k]}`).one().n;
-        return json({ f, counts, rows: rows.map(r => ({ ...r, id: r.id.slice(0, 8), online: (r.last || 0) > ON && !r.gone })) });
+        const sort = { last: 'COALESCE(last, created)', time: 'COALESCE(secs,0)', days: 'days', dives: 'dives', first: 'COALESCE(first, created)', pearls: 'COALESCE(pearls,0)' }[Q('sort')] || 'COALESCE(last, created)';
+        const rows = this.sql.exec(`SELECT * FROM ${T} WHERE ${F[f]}${q ? ' AND (lname LIKE ? OR id LIKE ?)' : ''} ORDER BY ${sort} DESC LIMIT 200`, ...(q ? ['%' + q + '%', q + '%'] : [])).toArray();
+        const counts = this.sql.exec(`SELECT ${Object.entries(F).map(([k, w]) => `COALESCE(SUM(CASE WHEN ${w} THEN 1 ELSE 0 END),0) AS "${k}"`).join(', ')} FROM ${T}`).one();
+        return json({ f, counts, rows: rows.map(r => ({ ...r, lname: undefined, id: r.id.slice(0, 8), online: (r.last || 0) > ON && !r.gone })) });
       }
       if (A === 'visitors') {
         const q = String(Q('q') || '').toLowerCase().trim(), sort = { last: 'v.last', time: 'v.secs', visits: 'v.visits', first: 'v.first' }[Q('sort')] || 'v.last';
@@ -690,12 +700,17 @@ export class League {
         return json({ rows: rows.map(r => ({ ...r, id: r.id.slice(0, 8) })), total: this.sql.exec('SELECT COUNT(*) AS n FROM visitors').one().n });
       }
       if (A === 'visitor') {
-        const v = this.sql.exec('SELECT v.*, a.name FROM visitors v LEFT JOIN accounts a ON a.id=v.id WHERE v.id LIKE ? LIMIT 1', String(Q('id') || '').slice(0, 16) + '%').toArray()[0]; if (!v) return json({ error: 'Not found' }, 404);
-        const days = this.sql.exec(`SELECT day, SUM(k='dive') AS dives, SUM(k='done') AS done, SUM(k='share') AS shares, SUM(k='visit') AS visits, GROUP_CONCAT(DISTINCT CASE WHEN k='dive' THEN a END) AS modes FROM ev WHERE id=? GROUP BY day ORDER BY day DESC LIMIT 30`, v.id).toArray();
-        const dailies = this.sql.exec('SELECT day, score, tiers FROM scores WHERE id=? ORDER BY day DESC LIMIT 30', v.id).toArray();
-        const unfinished = this.sql.exec('SELECT day, COUNT(*) AS n FROM picks WHERE id=? AND day NOT IN (SELECT day FROM scores WHERE id=?) GROUP BY day ORDER BY day DESC LIMIT 10', v.id, v.id).toArray();
-        const recent = this.sql.exec('SELECT t, k, a, n FROM ev WHERE id=? ORDER BY t DESC LIMIT 40', v.id).toArray();
-        return json({ ...v, id: v.id.slice(0, 8), days, dailies, unfinished, recent, activeDays: this.sql.exec('SELECT COUNT(*) AS n FROM act WHERE id=?', v.id).one().n });
+        const key = String(Q('id') || '').slice(0, 16) + '%', now = Date.now(), wk0 = new Date(now - 6 * 864e5).toISOString().slice(0, 10);
+        const u = this.sql.exec('SELECT id FROM visitors WHERE id LIKE ? UNION SELECT id FROM accounts WHERE id LIKE ? LIMIT 1', key, key).toArray()[0]; if (!u) return json({ error: 'Not found' }, 404);
+        const v = this.sql.exec(`SELECT *, ${LABEL_SQL(now)} AS lab FROM (SELECT ? AS id, v.first, v.last, v.gone, v.visits, v.secs, v.ref, v.dev, v.cc, a.name, a.created,
+            (SELECT COUNT(DISTINCT day) FROM act WHERE act.id=?) AS days, (SELECT COUNT(*) FROM act WHERE act.id=? AND day >= ?) AS wk
+          FROM (SELECT 1) one LEFT JOIN visitors v ON v.id=? LEFT JOIN accounts a ON a.id=?) x`, u.id, u.id, u.id, wk0, u.id, u.id).one();
+        const days = this.sql.exec(`SELECT day, SUM(k='dive') AS dives, SUM(k='done') AS done, SUM(k='share') AS shares, SUM(k='visit') AS visits, GROUP_CONCAT(DISTINCT CASE WHEN k='dive' THEN a END) AS modes FROM ev WHERE id=? GROUP BY day ORDER BY day DESC LIMIT 30`, u.id).toArray();
+        const dailies = this.sql.exec('SELECT day, score, tiers, t FROM scores WHERE id=? ORDER BY day DESC LIMIT 60', u.id).toArray();
+        const unfinished = this.sql.exec('SELECT day, COUNT(*) AS n FROM picks WHERE id=? AND day NOT IN (SELECT day FROM scores WHERE id=?) GROUP BY day ORDER BY day DESC LIMIT 10', u.id, u.id).toArray();
+        const recent = this.sql.exec('SELECT t, k, a, n FROM ev WHERE id=? ORDER BY t DESC LIMIT 400', u.id).toArray();
+        const pearls = this.sql.exec('SELECT t, src, amount, note FROM ledger WHERE id=? ORDER BY t DESC LIMIT 60', u.id).toArray();
+        return json({ ...v, visits: v.visits || 0, secs: v.secs || 0, id: u.id.slice(0, 8), days, dailies, unfinished, recent, pearls, activeDays: v.days });
       }
       if (A === 'feedback') return json({ rows: this.sql.exec(`SELECT * FROM feedback WHERE status ${Q('all') ? "<> 'x'" : "= 'open'"} ORDER BY t DESC LIMIT 150`).toArray() });
       if (A === 'feedback-act' && req.method === 'POST') { const b = await body(); this.sql.exec('UPDATE feedback SET status=?, note=? WHERE fid=?', b.action === 'reopen' ? 'open' : b.action === 'done' ? 'done' : 'dismissed', String(b.note || '').slice(0, 200), +b.fid); this.log(`feedback #${b.fid}: ${b.action}`, me, b.note); return json({ ok: true }); }

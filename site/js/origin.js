@@ -412,7 +412,7 @@ const Origin = (() => {
 // ================= THE CONSOLE (behind the gate) =================
 const Console = (() => {
   let el, mode = 'local', tab = 'overview', fps = null;
-  const SERVER_BUILD = 34;
+  const SERVER_BUILD = 35;
   const tok = () => sessionStorage.getItem('origin-token') || '';
   const server = () => mode === 'server' && Net.online && !!tok();
   const role = () => server() ? sessionStorage.getItem('origin-role') || 'owner' : 'owner';
@@ -482,13 +482,14 @@ const Console = (() => {
       peopleState = { f: f || peopleState.f || 'today', q: q ?? peopleState.q ?? '', sort: sort || peopleState.sort || 'last' };
       const P = peopleState, r = await api(`people?f=${P.f}&sort=${P.sort}${P.q ? '&q=' + encodeURIComponent(P.q) : ''}`);
       const CH = [['online', '● Online now'], ['today', 'Today'], ['week', 'This week'], ['all', 'Everyone'], ['named', 'Named'], ['guests', 'Guests'], ['banned', 'Banned']];
-      main.innerHTML = panel('People', `<div class="cchips">${CH.map(([k, n]) => `<button class="chip ${P.f === k ? 'on' : ''}" data-f="${k}">${n} <b>${r.counts[k]}</b></button>`).join('')}</div>
+      const CH2 = ['new', 'regular', 'casual', 'slipping', 'gone'].filter(k => k !== 'casual').map(k => [k, LAB[k][0]]), chip = ([k, n]) => `<button class="chip ${P.f === k ? 'on' : ''}" data-f="${k}">${n} <b>${r.counts[k] ?? 0}</b></button>`;
+      main.innerHTML = panel('People', `<div class="cchips">${CH.map(chip).join('')}</div><div class="cchips"><span class="clabel">Type of player:</span>${CH2.map(chip).join('')}</div>
           <div class="crow"><input id="ppQ" placeholder="Search a name or player id" value="${esc(P.q)}"><select id="ppS">${[['last', 'Last seen'], ['first', 'Newest'], ['time', 'Most time'], ['days', 'Most days'], ['dives', 'Most dives'], ['pearls', 'Most pearls']].map(([k, n]) => `<option value="${k}" ${P.sort === k ? 'selected' : ''}>Sort: ${n}</option>`).join('')}</select></div>
-          ${r.rows.length ? `<table class="ctable cpeopletab"><tr><th>Who</th><th>Last seen</th><th>Days</th><th>Time</th><th>Dives</th><th>Dailies</th><th>Pearls</th><th>Device</th></tr>${r.rows.map(p => `<tr class="click ${p.banned ? 'ban' : ''}" data-pid="${p.id}" data-pname="${esc(p.name || '')}">
-            <td>${dot(p)} <b>${esc(p.name || 'Guest')}</b> <code>${p.id.slice(0, 6)}</code>${p.banned ? ' <span class="cpill bad">banned</span>' : ''}</td><td>${p.online ? `<span class="con">${esc(doing(p.doing))}</span>` : p.last ? ago(p.last) : '—'}</td>
+          ${r.rows.length ? `<table class="ctable cpeopletab"><tr><th>Who</th><th>Type</th><th>Last seen</th><th>Days</th><th>Time</th><th>Dives</th><th>Dailies</th><th>Pearls</th><th>Device</th></tr>${r.rows.map(p => `<tr class="click ${p.banned ? 'ban' : ''}" data-pid="${p.id}" data-pname="${esc(p.name || '')}">
+            <td>${dot(p)} <b>${esc(p.name || 'Guest')}</b> <code>${p.id.slice(0, 6)}</code>${p.cc ? ` <span title="${esc(country(p.cc))}">${flag(p.cc)}</span>` : ''}${p.banned ? ' <span class="cpill bad">banned</span>' : ''}</td><td>${labPill(p.lab)}</td><td>${p.online ? `<span class="con">${esc(doing(p.doing))}</span>` : p.last ? ago(p.last) : '—'}</td>
             <td>${p.days || 0}</td><td>${mins(p.secs || 0)}</td><td>${p.dives || 0}</td><td>${p.dailies || 0}</td><td>${p.pearls == null ? '—' : fmt(p.pearls)}</td><td><small>${esc(p.dev || '')}${p.ref && p.ref !== 'direct' ? ' · ' + esc(p.ref) : ''}</small></td></tr>`).join('')}</table>`
             : '<p class="csub">Nobody here.</p>'}
-          <p class="csub"><b>Named</b> = picked a diver name (progress saved to the cloud). <b>Guest</b> = played without a name yet, only on that device. Click anyone to see everything about them.</p>`);
+          <p class="csub"><b>Type of player:</b> 🆕 new in the last 2 days · 🔥 played 3+ of the last 7 days · 🙂 comes back now and then · 😴 used to play, gone 3+ days · 👋 played one day and never came back.<br><b>Named</b> = picked a diver name (progress saved to the cloud). <b>Guest</b> = played without a name yet, only on that device. Click anyone to see everything about them.</p>`);
       main.querySelectorAll('[data-f]').forEach(b2 => b2.onclick = () => VIEWS.people(main, b2.dataset.f));
       const go = () => VIEWS.people(main, P.f, main.querySelector('#ppQ').value.trim(), main.querySelector('#ppS').value);
       main.querySelector('#ppS').onchange = go; main.querySelector('#ppQ').onkeydown = e => { if (e.key === 'Enter') go(); };
@@ -761,6 +762,11 @@ const Console = (() => {
   const mins = s => s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + 'm' : (s / 3600).toFixed(1) + 'h';
   const DO = { visit: 'On the menu', dive: 'Diving', done: 'Just finished a dive', quit: 'Left a dive', share: 'Sharing a result', party: 'In Qwilfish Party', battle: 'In Score Battles', boss: 'Fighting a legendary', shop: 'In the shop', dex: 'Reading the Pokédex', gift: 'Opening a gift' };
   const doing = d => { if (!d) return 'Online'; const [k, a] = d.split('|'); return k === 'dive' ? 'Diving: ' + mname(a) : DO[k] || 'Online'; };
+  const flag = cc => cc && /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map(c => 127397 + c.charCodeAt(0))) : '';
+  const country = cc => { if (!cc) return ''; try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(cc); } catch (e) { return cc; } };
+  const LAB = { new: ['🆕 New', 'ok', 'First showed up in the last 2 days'], regular: ['🔥 Regular', 'ok', 'Played 3 or more of the last 7 days'], casual: ['🙂 Casual', '', 'Comes back now and then'],
+    slipping: ['😴 Slipping', 'warn', 'Played more than one day, but not in the last 3 days'], gone: ['👋 Gone', 'bad', 'Played one day and never came back'] };
+  const labPill = l => LAB[l] ? `<span class="cpill ${LAB[l][1]}" title="${LAB[l][2]}">${LAB[l][0]}</span>` : '';
   const dot = p => `<i class="cdot ${p.online ? 'on' : (p.last && Date.now() - p.last < 864e5) ? 'day' : ''}" title="${p.online ? 'online now' : 'offline'}"></i>`;
   const personChip = p => `<li><a href="#" data-pid="${p.id}" data-pname="${esc(p.name || '')}">${dot(p)}<b>${esc(p.name || 'Guest ' + p.id.slice(0, 4))}</b><small>${esc(doing(p.doing))}</small></a></li>`;
   function wirePeople(root) { root.querySelectorAll('[data-pid]').forEach(x => x.onclick = e => { e.preventDefault(); openPerson(x.dataset.pid || null, x.dataset.pname || null); }); }
@@ -771,19 +777,41 @@ const Console = (() => {
     if (!id && name) { try { const r = await api('people?f=all&q=' + encodeURIComponent(name)); const m = r.rows.find(x => (x.name || '').toLowerCase() === name.toLowerCase()); if (m) id = m.id; } catch (e) {} }
     let v = null; if (id) { try { v = await api('visitor?id=' + id); } catch (e) {} }
     name = name || (v && v.name) || null;
-    const K = { visit: '👋 opened the game', dive: '🌊 started', done: '🏁 finished', quit: '🚪 quit', share: '📣 shared', party: '🎉 party', battle: '⚔️ battle', boss: '🐉 legendary', shop: '🛍️ shop', dex: '📖 Pokédex', gift: '🎁 Mystery Gift' };
     const online = v && v.last && !v.gone && Date.now() - v.last < 100e3;
+    const when = t => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const facts = v ? [
+      v.cc ? `${flag(v.cc)} ${esc(country(v.cc))}` : '',
+      v.created ? `<b>Account made</b> ${when(v.created)}` : (name ? '' : 'No account (guest)'),
+      v.first ? `<b>First visit</b> ${when(v.first)}` : '',
+      v.last ? (online ? '<b class="con">Online now</b>' : `<b>Last seen</b> ${ago(v.last)}`) : '',
+      v.dev ? esc(v.dev) : '', v.ref ? 'came from ' + esc(v.ref) : ''].filter(Boolean).join(' · ') : '';
     main.innerHTML = `<button class="ghost sm cback" id="pBack">← Back to People</button>`
-      + panel(`${dot({ online, last: v && v.last })} ${esc(name || 'Guest')} ${id ? `<code>${esc(id.slice(0, 6))}</code>` : ''} ${name ? '<span class="cpill ok">named</span>' : '<span class="cpill">guest</span>'}`,
-        v ? `<p class="csub">${online ? `<b class="con">Online now</b> · ${esc(doing(v.recent[0] && (v.recent[0].k + '|' + (v.recent[0].a || ''))))}` : 'Last seen ' + ago(v.last)} · first seen ${ago(v.first)} · ${esc(v.dev || 'unknown device')} · came from ${esc(v.ref || 'direct')}</p>
-          <div class="ctiles">${tile(v.activeDays, 'days played')}${tile(v.visits, 'visits')}${tile(mins(v.secs), 'time in game', 'avg ' + mins(Math.round(v.secs / Math.max(1, v.visits))) + ' a visit')}${tile(v.days.reduce((a, d) => a + d.done, 0), 'dives finished')}${tile(v.dailies.length, 'dailies finished', v.unfinished.length ? v.unfinished.length + ' left unfinished' : '')}${tile(v.days.reduce((a, d) => a + d.shares, 0), 'shares')}</div>`
-          : '<p class="csub">No activity recorded for this player yet (activity tracking started recently).</p>')
+      + panel(`${dot({ online, last: v && v.last })} ${esc(name || 'Guest')} ${id ? `<code>${esc(id.slice(0, 6))}</code>` : ''} ${name ? '<span class="cpill ok">named</span>' : '<span class="cpill">guest</span>'} ${v ? labPill(v.lab) : ''}`,
+        v ? `<p class="csub">${facts}</p>
+          <div class="ctiles">${tile(v.activeDays || 0, 'days played')}${tile(v.visits, 'visits')}${tile(mins(v.secs), 'time in game', 'avg ' + mins(Math.round(v.secs / Math.max(1, v.visits))) + ' a visit')}${tile(v.days.reduce((a, d) => a + d.done, 0), 'dives finished')}${tile(v.dailies.length, 'dailies finished', v.unfinished.length ? v.unfinished.length + ' left unfinished' : '')}${tile(v.days.reduce((a, d) => a + d.shares, 0), 'shares')}</div>`
+          : '<p class="csub">No activity recorded for this player yet.</p>')
+      + (v ? panel('Everything they\'ve done', `<div id="pFeed"></div>`) : '')
       + `<div id="pOne">${name ? '<p class="cload">Loading account…</p>' : panel('Account', '<p class="csub">This person is a guest: they haven\'t picked a diver name, so their progress lives only on their device. Account tools (pearls, items, rename, save history) appear once they pick a name.</p>')}</div>`
-      + (v ? `<div class="cgrid2">${panel('Day by day', v.days.length ? `<table class="ctable"><tr><th>Day</th><th>Visits</th><th>Dives</th><th>Finished</th><th>Played</th></tr>${v.days.map(d => `<tr><td>${d.day.slice(5)}</td><td>${d.visits}</td><td>${d.dives}</td><td>${d.done}</td><td><small>${esc((d.modes || '').split(',').filter(Boolean).map(mname).join(', '))}</small></td></tr>`).join('')}</table>` : '<p class="csub">Nothing yet.</p>')}
-          ${panel('Latest activity', v.recent.length ? `<ul class="clog">${v.recent.slice(0, 25).map(x => `<li><span>${K[x.k] || x.k} ${esc(x.a && x.k !== 'visit' ? mname(x.a) : '')}${x.k === 'done' ? ' · ' + x.n + ' pts' : ''}</span><small>${ago(x.t)}</small></li>`).join('')}</ul>` : '<p class="csub">Nothing yet.</p>')}</div>`
-        + (v.dailies.length ? panel('Daily Dive scores', `<p class="csub">${v.dailies.map(d => `<b>${d.day.slice(5)}</b> ${d.score}`).join(' · ')}</p>`) : '') : '');
+      + (v && v.days.length ? panel('Day by day', `<table class="ctable"><tr><th>Day</th><th>Visits</th><th>Dives</th><th>Finished</th><th>Played</th></tr>${v.days.map(d => `<tr><td>${d.day.slice(5)}</td><td>${d.visits}</td><td>${d.dives}</td><td>${d.done}</td><td><small>${esc((d.modes || '').split(',').filter(Boolean).map(mname).join(', '))}</small></td></tr>`).join('')}</table>`) : '');
+    if (v) renderFeed(main.querySelector('#pFeed'), v, 60);
     main.querySelector('#pBack').onclick = () => show('people');
     if (name) await openPlayer(name, main);
+  }
+  function renderFeed(box, v, limit) {
+    const K = { visit: '👋 Opened the game', dive: '🌊 Started a dive:', done: '🏁 Finished a dive:', quit: '🚪 Left a dive:', share: '📣 Shared a result', party: '🎉 Played Qwilfish Party', battle: '⚔️ Played a Score Battle', boss: '🐉 Fought a legendary', shop: '🛍️ Opened the shop', dex: '📖 Read the Pokédex', gift: '🎁 Opened Mystery Gift', egg: '🥚 Found an easter egg' };
+    const SRC = s => s === 'gift' ? 'a gift from you' : s === 'admin' ? 'an admin edit' : String(s).startsWith('code:') ? 'promo code ' + s.slice(5) : s;
+    const items = [];
+    if (v.created) items.push({ t: v.created - 1, h: '🪪 <b>Made their account</b>' + (v.name ? ' as ' + esc(v.name) : '') });
+    if (v.first) items.push({ t: v.first - 1, h: '✨ <b>First ever visit</b>' + (v.ref && v.ref !== 'direct' ? ' (came from ' + esc(v.ref) + ')' : '') });
+    v.recent.forEach(x => { if (x.k === 'visit' && Math.abs(x.t - (v.first || 0)) < 5e3) return; items.push({ t: x.t, h: `${K[x.k] || x.k} ${x.a && !['visit', 'share'].includes(x.k) ? esc(mname(x.a)) : ''}${x.k === 'done' ? ` · <b>${fmt(x.n)}</b> pts` : ''}` }); });
+    v.dailies.forEach(d => { if (d.t) items.push({ t: d.t, h: `📅 <b>Daily Dive ${d.day.slice(5)}</b> submitted · ${fmt(d.score)} pts` }); });
+    (v.pearls || []).forEach(g => items.push({ t: g.t, h: `💎 ${g.amount >= 0 ? 'Got' : 'Lost'} <b>${fmt(Math.abs(g.amount))}</b> pearls from ${esc(SRC(g.src))}${g.note ? ' · “' + esc(g.note) + '”' : ''}` }));
+    items.sort((a, b) => b.t - a.t);
+    if (!items.length) { box.innerHTML = '<p class="csub">Nothing yet.</p>'; return; }
+    const shown = items.slice(0, limit); let day = '', html = '';
+    shown.forEach(x => { const d = new Date(x.t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); if (d !== day) { html += `${day ? '</ul>' : ''}<p class="cfday">${d}</p><ul class="clog">`; day = d; } html += `<li><span>${x.h}</span><small>${new Date(x.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small></li>`; });
+    box.innerHTML = html + '</ul>' + (items.length > limit ? `<button class="ghost sm" id="pMore">Show more (${items.length - limit} older)</button>` : '') + (v.recent.length >= 400 ? '<p class="csub">Showing their latest 400 actions.</p>' : '');
+    const m = box.querySelector('#pMore'); if (m) m.onclick = () => renderFeed(box, v, limit + 100);
   }
   async function openPlayer(name, main) {
     const box = main.querySelector('#pOne') || main; box.innerHTML = '<p class="cload">Opening…</p>';

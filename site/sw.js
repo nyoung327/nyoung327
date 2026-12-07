@@ -1,5 +1,5 @@
 // Pokrillion service worker: makes the site installable and fast. Bump VERSION when you deploy changes.
-const VERSION = 'pokrillion-v34';
+const VERSION = 'pokrillion-v35';
 const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'sprites.png', 'trainers.png', 'data.json', 'dex.json',
   'js/shared.js', 'js/core.js', 'js/fx.js', 'js/net.js', 'js/shop.js', 'js/dex.js', 'js/duel.js', 'js/reef.js', 'js/party.js', 'js/origin.js', 'js/boss.js', 'js/eggs.js', 'js/extras.js', 'js/live.js', 'js/main.js', 'og.png', 'fonts/pixelify-sans-latin-400-normal.woff2', 'fonts/pixelify-sans-latin-500-normal.woff2', 'fonts/pixelify-sans-latin-600-normal.woff2', 'fonts/pixelify-sans-latin-700-normal.woff2', 'fonts/silkscreen-latin-400-normal.woff2', 'fonts/silkscreen-latin-700-normal.woff2'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())); });
