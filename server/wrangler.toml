@@ -1,0 +1,30 @@
+name = "pokrillion"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+# The game files (index.html, js/, data.json, sprites.png...) are served as static assets.
+[assets]
+directory = "../site"
+binding = "ASSETS"
+# the home page goes through the Worker so it can add link-preview URLs and (optional) analytics
+run_worker_first = ["/", "/index.html", "/admin", "/admin/"]
+
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[durable_objects.bindings]]
+name = "LEAGUE"
+class_name = "League"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room", "Lobby", "League"]
+
+# request logs + errors in the Cloudflare dashboard (free)
+[observability]
+enabled = true

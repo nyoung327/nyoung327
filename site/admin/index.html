@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Pokrillion admin</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#061d3d;color:#e8f4ff;font:16px/1.55 system-ui,sans-serif;padding:20px}.c{max-width:560px;background:#0d2c55;border:2px solid #5ce1e6;border-radius:14px;padding:22px 26px}h1{font-size:20px;margin:0 0 8px;color:#ffd84d}code{background:#05172f;padding:2px 6px;border-radius:5px}a{color:#5ce1e6}</style></head>
+<body><div class="c"><h1>The server code isn't running</h1>
+<p>You're seeing this page because only the game files were deployed, not the Pokrillion server. That's also why the Hall of Origin says "this device only" and online modes are off.</p>
+<p><b>Fix (about 2 minutes):</b> Cloudflare dashboard → Workers &amp; Pages → <b>pokrillion</b> → Settings → <b>Build</b> → set <b>Root directory</b> to <code>server</code> (or leave it empty if your repo has <code>wrangler.toml</code> at the top) and <b>Deploy command</b> to <code>npx wrangler deploy</code>. Then go to Deployments → <b>Retry deployment</b>.</p>
+<p>When it works, <a href="/api/ping">/api/ping</a> shows <code>{"pokrillion":true}</code>.</p><p><a href="/">← Back to the game</a></p></div></body></html>
