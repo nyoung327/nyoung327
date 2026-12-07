@@ -32,6 +32,8 @@ const prevSeason = s => { const [y, m] = s.split('-').map(Number); return m === 
 const seasonEnds = s => { const [y, m] = s.split('-').map(Number); return Date.UTC(m === 12 ? y + 1 : y, m % 12, 1); };
 const sha = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map(b => b.toString(16).padStart(2, '0')).join('');
 const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const pin3 = () => String(crypto.getRandomValues(new Uint16Array(1))[0] % 1000).padStart(3, '0'); // 3-digit recovery code, easy to remember
+const normCode = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const randCode = (n, abc = CODE_ABC) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => abc[b % abc.length]).join('');
 // live overlay (answer fixes + learned rarity); each isolate refreshes its copy from the League
 let LIVE = { v: 0 }, liveAt = 0;
@@ -48,7 +50,7 @@ async function maintNow(env) { // cached for 15 s so busy lobbies don't hammer t
   return MAINT.v;
 }
 const OWNER_ONLY = new Set(['player-remove', 'maint', 'backup', 'restore', 'points', 'point', 'rewind', 'undo-rewind', 'passcode', 'mods', 'mod-add', 'mod-del', 'flags-set', 'recompute', 'unpatch', 'player-restore']);
-const MOD_UP = new Set(['player-rename', 'gift', 'ban', 'name-action', 'motd', 'code', 'code-off', 'player-edit', 'review-act']);
+const MOD_UP = new Set(['player-code', 'player-rename', 'gift', 'ban', 'name-action', 'motd', 'code', 'code-off', 'player-edit', 'review-act']);
 const LEAGUE_ROUTES = /^\/api\/(save(\/get)?|config|promo|feedback|ev|leaderboard|me|report|report-name|live|tally|gifts|motd|status|account(\/.*)?|daily\/.*|fl\/.*|admin\/.*)$/;
 export default {
   async fetch(req, env) {
@@ -316,14 +318,25 @@ export class League {
         rl.push(Date.now()); this.kv(rk, JSON.stringify(rl));
         this.sql.exec('UPDATE accounts SET lname=?, name=? WHERE id=?', name.toLowerCase(), name, id); return json({ name });
       }
-      const code = randCode(12); this.sql.exec('INSERT INTO accounts VALUES(?,?,?,?,?)', name.toLowerCase(), name, id, await sha(code), Date.now());
-      return json({ name, code: code.match(/.{4}/g).join('-') });
+      const code = pin3(); this.sql.exec('INSERT INTO accounts VALUES(?,?,?,?,?)', name.toLowerCase(), name, id, await sha(code), Date.now());
+      return json({ name, code });
     }
     if (P === '/api/account/login' && req.method === 'POST') {
-      const b = await body(), a = this.sql.exec('SELECT id, name, secret FROM accounts WHERE lname=?', String(b.name || '').toLowerCase().trim()).toArray()[0];
-      if (!a || await sha(String(b.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '')) !== a.secret) return json({ error: "That name and code don't match." }, 403);
+      const b = await body(), ln = String(b.name || '').toLowerCase().trim(), a = this.sql.exec('SELECT id, name, secret FROM accounts WHERE lname=?', ln).toArray()[0];
+      // short codes are easy to guess, so wrong tries are limited: 5 per name per 15 minutes, 25 per network per hour
+      const now = Date.now(), ip = 'lip:' + (await sha('ip:' + (req.headers.get('cf-connecting-ip') || 'local'))).slice(0, 16), fk = 'lf:' + ln;
+      const fails = JSON.parse(this.kv(fk) || '[]').filter(t => t > now - 15 * 60e3), ipf = JSON.parse(this.kv(ip) || '[]').filter(t => t > now - 3600e3);
+      if (fails.length >= 5) return json({ error: `Too many wrong codes for ${b.name}. Wait ${Math.ceil((fails[0] + 15 * 60e3 - now) / 60e3)} minutes and try again.` }, 429);
+      if (ipf.length >= 25) return json({ error: 'Too many wrong codes from this network. Try again in an hour.' }, 429);
+      if (!a || await sha(normCode(b.code)) !== a.secret) { fails.push(now); ipf.push(now); this.kv(fk, JSON.stringify(fails)); this.kv(ip, JSON.stringify(ipf)); const left = 5 - fails.length; return json({ error: `That name and code don't match.${!a ? '' : left <= 0 ? ' Too many tries: wait 15 minutes.' : left <= 2 ? ` ${left} ${left === 1 ? 'try' : 'tries'} left.` : ''}` }, 403); }
+      this.kv(fk, '[]');
       const sv = this.sql.exec('SELECT data, t FROM saves WHERE id=?', a.id).toArray()[0];
       return json({ id: a.id, name: a.name, save: sv ? { data: sv.data, t: sv.t } : null });
+    }
+    if (P === '/api/account/newcode' && req.method === 'POST') { // swap your code for a fresh 3-digit one
+      const b = await body(), id = cleanId(b.id), a = this.acct(id); if (!a) return json({ error: 'Claim a name first.' }, 403);
+      if (await sha(normCode(b.code)) !== a.secret) return json({ error: 'Wrong recovery code.' }, 403);
+      const code = pin3(); this.sql.exec('UPDATE accounts SET secret=? WHERE id=?', await sha(code), id); return json({ code });
     }
     // ----- cloud saves: progress follows the claimed name (the recovery code proves it's yours) -----
     if ((P === '/api/save' || P === '/api/save/get') && req.method === 'POST') {
@@ -598,6 +611,12 @@ export class League {
         const data = JSON.stringify(s), t = Math.max(Date.now(), sv.t + 1);
         this.sql.exec('INSERT OR REPLACE INTO save_hist VALUES(?,?,?)', a.id, sv.t, sv.data); // the version before the edit can always be restored
         this.sql.exec('INSERT OR REPLACE INTO saves VALUES(?,?,?)', a.id, data, t); this.log(what, me, why); return json({ ok: true, what });
+      }
+      // ----- a player lost their code: give them a new one -----
+      if (A === 'player-code' && req.method === 'POST') {
+        const b = await body(), a = this.sql.exec('SELECT id, name FROM accounts WHERE lname=?', String(b.name || '').toLowerCase().trim()).toArray()[0]; if (!a) return json({ error: 'No account with that name.' }, 404);
+        const code = pin3(); this.sql.exec('UPDATE accounts SET secret=? WHERE id=?', await sha(code), a.id); this.kv('lf:' + a.name.toLowerCase(), '[]');
+        this.log(`new recovery code for ${a.name}`, me, b.why); return json({ ok: true, code });
       }
       // ----- rename or remove an account -----
       if (A === 'player-rename' && req.method === 'POST') {

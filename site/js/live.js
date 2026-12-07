@@ -21,13 +21,13 @@ const Maint = {
   async poll(force) {
     if (!force && Date.now() - this.at < 20e3) return; this.at = Date.now();
     if (!(await Net.detect())) return;
-    try { const r = await fetch('/api/status', { cache: 'no-store' }); if (!r.ok) throw 0; const j = await r.json(); const was = this.m; this.m = j.maint; if (this.m) this.m.skew = Date.now() - (j.now || Date.now()); if (was && !this.m) toast('✅ The update is done. Thanks for waiting!', 4000); Outbox.flush(); }
+    try { const r = await fetch('/api/status', { cache: 'no-store' }); if (!r.ok) throw 0; const j = await r.json(); const was = this.m; this.m = j.maint; if (!this.m) sessionStorage.removeItem('pkr_maintBypass'); if (this.m) this.m.skew = Date.now() - (j.now || Date.now()); if (was && !this.m) toast('✅ The update is done. Thanks for waiting!', 4000); Outbox.flush(); }
     catch (e) { /* server restarting mid-deploy: keep the last state */ }
     this.paint();
   },
   on() { return !!this.m && Date.now() - (this.m.skew || 0) >= this.m.at; },
   blocksOnline() { return this.on(); },
-  blocksAll() { return this.on() && this.m.mode === 'all' && !sessionStorage.getItem('origin-token'); },
+  blocksAll() { return this.on() && this.m.mode === 'all' && !sessionStorage.getItem('pkr_maintBypass'); }, // everyone sees the pause, admins included (they can choose to play anyway)
   paint() {
     let bar = $('#maintBar'), ov = $('#maintOv'); const m = this.m;
     if (!m) { if (bar) bar.remove(); if (ov) ov.remove(); return; }
@@ -41,7 +41,7 @@ const Maint = {
     const inHall = typeof Origin !== 'undefined' && Origin.phase && Origin.phase !== 'off';
     if (this.blocksAll() && !inHall && !(typeof G !== 'undefined' && G && !G.done)) {
       if (!ov) { ov = document.createElement('div'); ov.id = 'maintOv'; document.body.appendChild(ov); }
-      ov.innerHTML = `<div class="card"><div class="mgear">${PixSpr && PixSpr.img ? PixSpr.img(137, 'mspr') : ''}</div><h2>Pokrillion is getting an update</h2><p>We'll be back in about <b>${m.eta} minutes</b>.${esc(msg)}</p><p class="fine">Your pearls, partners and streak are saved. Nothing is lost.</p><button class="big-btn" type="button" onclick="Maint.poll(true)">Check again</button></div>`;
+      ov.innerHTML = `<div class="card"><div class="mgear">${PixSpr && PixSpr.img ? PixSpr.img(137, 'mspr') : ''}</div><h2>Pokrillion is getting an update</h2><p>We'll be back in about <b>${m.eta} minutes</b>.${esc(msg)}</p><p class="fine">Your pearls, partners and streak are saved. Nothing is lost.</p><button class="big-btn" type="button" onclick="Maint.poll(true)">Check again</button>${sessionStorage.getItem('origin-token') ? '<p class="fine" style="margin-top:14px">You\'re signed into the Hall. <button class="linkbtn" type="button" onclick="sessionStorage.setItem(\'pkr_maintBypass\',1);Maint.paint()">Play anyway (admin test)</button></p>' : ''}</div>`;
     } else if (ov) ov.remove();
   },
 };
@@ -71,7 +71,12 @@ const CloudSave = {
   async push(now) {
     if (!this.ok() || this.busy) return; this.busy = true; clearTimeout(this.tm); const a = Account.get();
     try { const r = await Net.api('save', { id: myId(), code: a.code, base: this.syncT(), data: JSON.stringify(this.snap()) }); localStorage.setItem('pokrillion:syncT', r.t); }
-    catch (e) { if (e.status === 409) { this.busy = false; return this.pull(); } /* offline or mid-update: try again on the next change */ }
+    catch (e) {
+      if (e.status === 409) { this.busy = false; return this.pull(); }
+      if (e.status === 403 && /code/i.test(e.message || '')) { // the team gave this name a new code (e.g. it was lost): stop retrying and ask once
+        const s = store.get(); if (s.acct) { s.acct = { ...s.acct, code: null }; store.set(s); } toast('Your recovery code was changed. Log in again (Settings → Account) with your name and new code to keep saving.', 6000);
+      }
+    }
     this.busy = false;
   },
   flushBeacon() { if (!this.ok()) return; const a = Account.get(); try { fetch('/api/save', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: myId(), code: a.code, base: this.syncT(), data: JSON.stringify(this.snap()) }) }); } catch (e) {} },
@@ -142,7 +147,14 @@ const Account = {
       box.innerHTML = `<div class="acct"><div class="accthead"><span class="acctbadge">✓</span><div><b>${esc(a.name)}</b><small>This name is yours. Nobody else can use it on leaderboards.</small></div></div>
         <div class="row"><button class="ghost" type="button" id="aCode">Show recovery code</button><button class="ghost" type="button" id="aRename">Change name</button></div>
         <div id="aMore"></div><p class="fine">Your progress (pearls, partners, oceans, easter eggs, dive history) is saved to this name. Log in on another phone or computer with your name + recovery code and it all comes with you.</p></div>`;
-      $('#aCode').onclick = () => { $('#aMore').innerHTML = `<div class="codebox"><code>${esc(a.code || '(not saved on this device)')}</code>${a.code ? `<button class="ghost" type="button" data-copy="${esc(a.code)}">Copy</button>` : ''}</div><p class="fine">Keep it secret, like a password. Screenshot it or write it down.</p>`; };
+      $('#aCode').onclick = () => {
+        const long = a.code && a.code.replace(/[^A-Z0-9]/gi, '').length > 3;
+        $('#aMore').innerHTML = `<div class="codebox"><code>${esc(a.code || '(not saved on this device)')}</code>${a.code ? `<button class="ghost" type="button" data-copy="${esc(a.code)}">Copy</button>` : ''}</div><p class="fine">Keep it secret, like a PIN. You need your name + this code to log in on another device.</p>${long ? '<button class="ghost" type="button" id="aShort">Switch to an easy 3-digit code</button>' : ''}`;
+        const sh = $('#aShort'); if (sh) sh.onclick = async () => {
+          try { const r = await Net.api('account/newcode', { id: myId(), code: a.code }); const s = store.get(); s.acct = { ...s.acct, code: r.code }; store.set(s); toast(`Your new code is ${r.code}. Your old one no longer works.`, 5000); await Account.render(box); $('#aCode') && $('#aCode').click(); }
+          catch (e) { toast(Account.err(e)); }
+        };
+      };
       $('#aRename').onclick = () => {
         $('#aMore').innerHTML = `<div class="row"><input id="aNew" maxlength="16" placeholder="New name" autocomplete="off"><button class="ghost" type="button" id="aGo">Rename</button></div>`;
         $('#aGo').onclick = async () => { const v = $('#aNew').value.trim(); if (!validName(v)) return toast('Names: 3–16 letters, numbers or _, nothing rude.'); try { const r = await Net.api('account/claim', { id: myId(), name: v, code: a.code }); this.save({ ...a, name: r.name }); toast(`You're now ${r.name}.`); this.render(box); } catch (e) { toast(this.err(e)); } };
@@ -170,7 +182,7 @@ const Account = {
       }
     };
     $('#aLogin').onclick = () => {
-      $('#aMore').innerHTML = `<div class="loginbox"><input id="lName" maxlength="16" placeholder="Your name" autocomplete="username"><input id="lCode" maxlength="16" placeholder="Recovery code (XXXX-XXXX-XXXX)" autocomplete="off"><button class="ghost" type="button" id="lGo">Log in</button></div>
+      $('#aMore').innerHTML = `<div class="loginbox"><input id="lName" maxlength="16" placeholder="Your name" autocomplete="username"><input id="lCode" maxlength="16" placeholder="Recovery code (like 427)" autocomplete="off"><button class="ghost" type="button" id="lGo">Log in</button></div>
         <p class="fine">Your saved progress loads onto this device.</p>`;
       $('#lGo').onclick = async () => {
         try {
