@@ -412,6 +412,7 @@ const Origin = (() => {
 // ================= THE CONSOLE (behind the gate) =================
 const Console = (() => {
   let el, mode = 'local', tab = 'overview', fps = null;
+  const SERVER_BUILD = 34;
   const tok = () => sessionStorage.getItem('origin-token') || '';
   const server = () => mode === 'server' && Net.online && !!tok();
   const role = () => server() ? sessionStorage.getItem('origin-role') || 'owner' : 'owner';
@@ -420,6 +421,7 @@ const Console = (() => {
   async function api(path, body, reason) {
     const r = await fetch('/api/admin/' + path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-admin-token': tok(), ...(reason ? { 'x-why': encodeURIComponent(reason) } : {}) }, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
     const j = await r.json().catch(() => ({})); if (r.status === 403 && /gate is closed/i.test(j.error || '')) { sessionStorage.removeItem('origin-token'); mode = 'local'; }
+    if (r.status === 404 && j.error === 'not found') throw new Error('The server code on Cloudflare is older than the website, so this tab has nothing to talk to. Upload the whole server folder to GitHub again (see the yellow note at the top of the Hall).');
     if (!r.ok) throw new Error(j.error || r.statusText); return j;
   }
   const lg = what => { const s = store.get(); s.originLog = [{ t: Date.now(), what }, ...(s.originLog || [])].slice(0, 60); store.set(s); };
@@ -441,13 +443,14 @@ const Console = (() => {
 
   function open(node, m) {
     el = node; mode = m; el.hidden = false; TABS = ALL_TABS.filter(t => can(t[3])); if (!TABS.some(t => t[0] === tab)) tab = 'home';
-    el.innerHTML = `<header class="chead">${PixSpr.img(493, 'carc')}<div><h2>HALL OF ORIGIN</h2><p>Admin console · <em class="${server() ? 'on' : ''}">${server() ? 'linked to the server' : 'this device only'}</em>${server() ? ` · <a class="clink" href="/admin#t=${encodeURIComponent(tok())}" target="_blank" rel="noopener">Answer review ↗</a>` : ''}${server() ? ` · signed in as <b>${esc(sessionStorage.getItem('origin-who') || 'owner')}</b> (${role()})` : ''}</p></div><button class="ghost cx">Leave the Hall</button></header>
+    el.innerHTML = `<header class="chead">${PixSpr.img(493, 'carc')}<div><h2>HALL OF ORIGIN</h2><p>Admin console · <em class="${server() ? 'on' : ''}">${server() ? 'linked to the server' : 'this device only'}</em>${server() ? ` · <a class="clink" href="/admin#t=${encodeURIComponent(tok())}" target="_blank" rel="noopener">Answer review ↗</a>` : ''}${server() ? ` · signed in as <b>${esc(sessionStorage.getItem('origin-who') || 'owner')}</b> (${role()})` : ''}</p></div><button class="ghost cx">Leave the Hall</button></header><p class="cold" hidden></p>
       <nav class="ctabs">${TABS.map(([id, n, ic, , g], i) => `${i === 0 || TABS[i - 1][4] !== g ? `<p class="cgrp">${g}</p>` : ''}<button data-t="${id}" class="${id === tab ? 'on' : ''}">${icon(ic)}<span>${n}</span></button>`).join('')}</nav>
       <main class="cmain"></main><div class="cmsg" role="status"></div>`;
     el.querySelector('.cx').onclick = () => { el.hidden = true; Origin.leave(); };
     el.querySelectorAll('.ctabs button').forEach(b => b.onclick = () => show(b.dataset.t));
     el.animate([{ opacity: 0, transform: 'scale(.97)' }, { opacity: 1, transform: 'none' }], { duration: 400, easing: 'steps(6)' });
     show(tab);
+    if (server()) fetch('/api/ping', { cache: 'no-store' }).then(r => r.json()).then(j => { if ((j.build || 0) >= SERVER_BUILD) return; const o = el.querySelector('.cold'); o.hidden = false; o.innerHTML = '<b>The server code is out of date.</b> The website updated, but Cloudflare is still running an older copy of the <b>server</b> folder, so some tabs (People, Dashboard) will say "not found". Upload the whole <b>server</b> folder from the newest zip to GitHub, wait a minute, then reopen the Hall.'; }).catch(() => {});
   }
   async function show(t) {
     tab = t; el.querySelectorAll('.ctabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
@@ -459,7 +462,7 @@ const Console = (() => {
     // ===== Home: what's happening right now, what needs you, how today compares =====
     async home(main) {
       if (!server()) { main.innerHTML = serverOnly('The live dashboard') + VIEWS._device(); return; }
-      const [d, on, today] = await Promise.all([api('stats'), api('people?f=online'), api('people?f=today')]);
+      const none = { rows: [] }, [d, on, today] = await Promise.all([api('stats'), api('people?f=online').catch(() => none), api('people?f=today').catch(() => none)]);
       const T = d.dau[d.dau.length - 1] || { n: 0, fresh: 0 }, Y = d.dau[d.dau.length - 2] || { n: 0 }, mx = Math.max(1, ...d.dau.map(x => x.n));
       const todo = [[d.feedback, 'new feedback', 'feedback'], [d.review, 'suspicious saves or scores', 'review'], [d.nameReports, 'reported names', 'review'], [d.reports, 'answer reports', null]].filter(x => x[0]);
       main.innerHTML = panel(`Right now <span class="cpill ${on.rows.length ? 'ok' : ''}">● ${on.rows.length} online</span>`, on.rows.length

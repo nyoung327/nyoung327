@@ -55,7 +55,7 @@ const LEAGUE_ROUTES = /^\/api\/(save(\/get)?|config|promo|feedback|ev|leaderboar
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), p = url.pathname;
-    if (p === '/api/ping') return json({ pokrillion: true, v: 3 });
+    if (p === '/api/ping') return json({ pokrillion: true, v: 3, build: 34 });
     if (p === '/api/create' || p === '/api/quick' || p.startsWith('/api/room/') || p.startsWith('/ws/')) {
       const m = await maintNow(env); if (m && m.state === 'on') return json({ error: 'Pokrillion is updating right now. Online play is paused for a few minutes. Solo dives still work!', maint: true }, 503);
     }
